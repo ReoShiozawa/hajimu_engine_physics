@@ -1,10 +1,11 @@
 {
+  "schema_version": 2,
   "name": "engine_physics",
   "version": "1.0.0",
   "description": "Unity レベル物理エンジン - 剛体 / コライダー / ジョイント / レイキャスト",
   "author": "jp-physics contributors",
   "license": "MIT",
-  "main": "build/engine_physics.hjp",
+  "entry": "build/engine_physics.hjp",
   "exports": [
     "物理ワールド作成",
     "物理ワールド削除",
@@ -63,5 +64,6 @@
     "接触情報取得"
   ],
   "repository": "https://github.com/ReoShiozawa/hajimu_engine_physics",
-  "ビルド": "make build/engine_physics.hjp"
+  "dependencies": {},
+  "build": "make build/engine_physics.hjp"
 }

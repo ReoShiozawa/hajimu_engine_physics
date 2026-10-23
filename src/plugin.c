@@ -1,7 +1,7 @@
 /*  plugin.c  —  jp-physics v1.0.0
  *  はじむ言語プラグインバインディング (Unity レベル物理エンジン)
  */
-#include "../../jp/include/hajimu_plugin.h"
+#include "hajimu_plugin.h"
 #include "../include/phys.h"
 #include <string.h>
 #include <stdlib.h>
@@ -440,6 +440,8 @@ static HajimuPluginFunc functions[] = {
     {"接触剛体取得",      p_contact_bodies, 1, 1},
     {"接触情報取得",      p_contact_info,   1, 1},
 };
+
+HAJIMU_PLUGIN_ABI_EXPORT()
 
 HAJIMU_PLUGIN_EXPORT HajimuPluginInfo* hajimu_plugin_init(void){
     static HajimuPluginInfo info = {
