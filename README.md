@@ -1,5 +1,13 @@
 # jp-engine_physics — Unity レベル物理エンジン
 
+**v1.0.1** | 接触法線と力積の向きを統一。サブステップ時の外力とコライダー照会を修正。
+
+```sh
+hajimu pkg add engine_physics
+hajimu pkg audit
+```
+
+
 はじむ言語用の **剛体シミュレーション プラグイン**です。  
 Unity の `Rigidbody` / `Collider` / `Joint` / `Physics.Raycast` に相当する機能を Pure C で実装しています。
 
