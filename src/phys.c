@@ -416,6 +416,7 @@ void phys_col_offset(PhysWorld* w, int id, float ox, float oy, float oz) {
 void phys_add_force(PhysWorld* w, int id, float fx, float fy, float fz) {
     if (!w||id<0||id>=PHYS_MAX_BODIES||!w->bodies[id].active) return;
     if (w->bodies[id].body_type != PHYS_BODY_DYNAMIC) return;
+    if (fx || fy || fz) { w->bodies[id].is_sleeping = 0; w->bodies[id].sleep_counter = 0; }
     w->bodies[id].force.x += fx;
     w->bodies[id].force.y += fy;
     w->bodies[id].force.z += fz;
@@ -433,6 +434,7 @@ void phys_add_impulse(PhysWorld* w, int id, float ix, float iy, float iz) {
 void phys_add_torque(PhysWorld* w, int id, float tx, float ty, float tz) {
     if (!w||id<0||id>=PHYS_MAX_BODIES||!w->bodies[id].active) return;
     if (w->bodies[id].body_type != PHYS_BODY_DYNAMIC) return;
+    if (tx || ty || tz) { w->bodies[id].is_sleeping = 0; w->bodies[id].sleep_counter = 0; }
     w->bodies[id].torque.x += tx;
     w->bodies[id].torque.y += ty;
     w->bodies[id].torque.z += tz;
@@ -441,6 +443,7 @@ void phys_add_force_at(PhysWorld* w, int id, float fx, float fy, float fz, float
     if (!w||id<0||id>=PHYS_MAX_BODIES||!w->bodies[id].active) return;
     PhysBody* b = &w->bodies[id];
     if (b->body_type != PHYS_BODY_DYNAMIC) return;
+    if (fx || fy || fz) { w->bodies[id].is_sleeping = 0; w->bodies[id].sleep_counter = 0; }
     b->force.x += fx; b->force.y += fy; b->force.z += fz;
     PhysVec3 r = pv3_sub((PhysVec3){px,py,pz}, b->pos);
     PhysVec3 f = (PhysVec3){fx,fy,fz};
@@ -492,20 +495,22 @@ void phys_get_contact_info(PhysWorld* w, int ci, float* nx, float* ny, float* nz
 }
 
 /* ─── ジョイント作成 ─────────────────────────────────── */
-static int alloc_joint(PhysWorld* w) {
+static int alloc_joint(PhysWorld* w, int a, int b) {
+    if (!w || a == b || a < 0 || b < 0 || a >= PHYS_MAX_BODIES || b >= PHYS_MAX_BODIES ||
+        !w->bodies[a].active || !w->bodies[b].active) return -1;
     for (int i = 0; i < PHYS_MAX_JOINTS; i++)
         if (!w->joints[i].active) return i;
     return -1;
 }
 int phys_joint_fixed(PhysWorld* w, int a, int b) {
-    int ji = alloc_joint(w); if (ji<0) return -1;
+    int ji = alloc_joint(w, a, b); if (ji<0) return -1;
     PhysJoint* j = &w->joints[ji];
     memset(j, 0, sizeof(PhysJoint));
     j->type=PHYS_JOINT_FIXED; j->a=a; j->b=b; j->active=1;
     return ji;
 }
 int phys_joint_distance(PhysWorld* w, int a, int b, float mn, float mx) {
-    int ji = alloc_joint(w); if (ji<0) return -1;
+    int ji = alloc_joint(w, a, b); if (ji<0) return -1;
     PhysJoint* j = &w->joints[ji];
     memset(j, 0, sizeof(PhysJoint));
     j->type=PHYS_JOINT_DISTANCE; j->a=a; j->b=b;
@@ -513,7 +518,7 @@ int phys_joint_distance(PhysWorld* w, int a, int b, float mn, float mx) {
     return ji;
 }
 int phys_joint_spring(PhysWorld* w, int a, int b, float rest, float k, float damper) {
-    int ji = alloc_joint(w); if (ji<0) return -1;
+    int ji = alloc_joint(w, a, b); if (ji<0) return -1;
     PhysJoint* j = &w->joints[ji];
     memset(j, 0, sizeof(PhysJoint));
     j->type=PHYS_JOINT_SPRING; j->a=a; j->b=b;
@@ -521,7 +526,7 @@ int phys_joint_spring(PhysWorld* w, int a, int b, float rest, float k, float dam
     return ji;
 }
 int phys_joint_hinge(PhysWorld* w, int a, int b, float ax, float ay, float az, float mn, float mx) {
-    int ji = alloc_joint(w); if (ji<0) return -1;
+    int ji = alloc_joint(w, a, b); if (ji<0) return -1;
     PhysJoint* j = &w->joints[ji];
     memset(j, 0, sizeof(PhysJoint));
     j->type=PHYS_JOINT_HINGE; j->a=a; j->b=b;
@@ -1091,9 +1096,7 @@ static void integrate_body(PhysBody* b, PhysVec3 gravity, float dt) {
     /* 回転更新 */
     b->rot = pq_integrate(b->rot, b->omega, dt);
 
-    /* 力リセット */
-    b->force  = (PhysVec3){0,0,0};
-    b->torque = (PhysVec3){0,0,0};
+    /* 力とトルクはワールドステップの終わりに消費する。 */
 }
 
 /* ─── スリープ判定 ───────────────────────────────────── */
@@ -1124,16 +1127,11 @@ static int layers_collide(PhysWorld* w, PhysBody* a, PhysBody* b) {
 
 /* ─── ワールドステップ ───────────────────────────────── */
 void phys_world_step(PhysWorld* w, float dt) {
-    if (!w || dt <= 0.0f) return;
+    if (!w || !isfinite(dt) || dt <= 0.0f) return;
     float sub_dt = dt / (float)w->substeps;
 
     for (int step = 0; step < w->substeps; step++) {
-        /* 1. AABB 更新 */
-        for (int i = 0; i < PHYS_MAX_BODIES; i++) {
-            if (!w->bodies[i].active || w->bodies[i].col_type==PHYS_COL_NONE) continue;
-            compute_aabb(&w->bodies[i]);
-        }
-        /* 2. 積分 */
+        /* 1. 積分 */
         for (int i = 0; i < PHYS_MAX_BODIES; i++) {
             if (!w->bodies[i].active) continue;
             /* キネマティックは速度で移動 */
@@ -1145,6 +1143,11 @@ void phys_world_step(PhysWorld* w, float dt) {
                 continue;
             }
             integrate_body(&w->bodies[i], w->gravity, sub_dt);
+        }
+        /* 2. 移動後の位置からAABBを計算 */
+        for (int i = 0; i < PHYS_MAX_BODIES; i++) {
+            if (!w->bodies[i].active || w->bodies[i].col_type==PHYS_COL_NONE) continue;
+            compute_aabb(&w->bodies[i]);
         }
         /* 3. 衝突検出 */
         w->n_contacts = 0;
@@ -1187,11 +1190,12 @@ void phys_world_step(PhysWorld* w, float dt) {
             positional_correction(w, &w->contacts[ci]);
         /* 6. ジョイント */
         solve_joints(w, sub_dt);
-        /* 7. スリープ */
-        for (int i = 0; i < PHYS_MAX_BODIES; i++) {
-            if (w->bodies[i].active)
-                update_sleep(&w->bodies[i], w->sleep_thresh);
-        }
+    }
+    for (int i = 0; i < PHYS_MAX_BODIES; ++i) {
+        PhysBody* b = &w->bodies[i];
+        if (!b->active) continue;
+        update_sleep(b, w->sleep_thresh);
+        b->force = b->torque = (PhysVec3){0,0,0};
     }
 }
 /* ═══════════════════════════════════════════════════════
@@ -1305,7 +1309,8 @@ PhysRayHit phys_raycast(PhysWorld* w, float ox, float oy, float oz,
     for (int i = 0; i < PHYS_MAX_BODIES; i++) {
         PhysBody* b = &w->bodies[i];
         if (!b->active || b->col_type==PHYS_COL_NONE) continue;
-        if (!(b->layer_mask & layer_mask)) continue;
+        if (!(layer_mask & (1u << b->layer))) continue;
+        compute_aabb(b); /* ステップ前の位置・形状変更も反映 */
         /* AABB 高速却下 */
         float ta;
         if (!ray_aabb(ro, inv_d, b->aabb_min, b->aabb_max, ret.t, &ta)) continue;
@@ -1339,14 +1344,13 @@ PhysRayHit phys_raycast(PhysWorld* w, float ox, float oy, float oz,
             case PHYS_COL_SPHERE: ret.normal = hit_normal_sphere(ret.point, center); break;
             case PHYS_COL_BOX:    ret.normal = hit_normal_obb(ret.point, center, b->rot,
                                     b->col_size.x, b->col_size.y, b->col_size.z); break;
-            case PHYS_COL_CAPSULE: ret.normal = hit_normal_sphere(ret.point,
-                                    /* 最近傍端を使う近似 */
-                                    pv3_lerp(pq_rot(b->rot,(PhysVec3){0,b->col_size.y*0.5f,0}),
-                                             pq_rot(b->rot,(PhysVec3){0,-b->col_size.y*0.5f,0}),
-                                             seg_closest_t(ret.point,
-                                               pv3_add(b->pos,pq_rot(b->rot,(PhysVec3){0,b->col_size.y*0.5f,0})),
-                                               pv3_add(b->pos,pq_rot(b->rot,(PhysVec3){0,-b->col_size.y*0.5f,0})))
-                                            )); break;
+            case PHYS_COL_CAPSULE: {
+                PhysVec3 p0, p1;
+                capsule_endpoints(b, &p0, &p1);
+                PhysVec3 closest = pv3_lerp(p0, p1, seg_closest_t(ret.point, p0, p1));
+                ret.normal = hit_normal_sphere(ret.point, closest);
+                break;
+            }
             default: break;
             }
         }
@@ -1368,7 +1372,7 @@ PhysRayHit phys_sphere_cast(PhysWorld* w,
     for (int i = 0; i < PHYS_MAX_BODIES; i++) {
         PhysBody* b = &w->bodies[i];
         if (!b->active || b->col_type==PHYS_COL_NONE) continue;
-        if (!(b->layer_mask & layer_mask)) continue;
+        if (!(layer_mask & (1u << b->layer))) continue;
         PhysVec3 center = pv3_add(b->pos, pq_rot(b->rot, b->col_offset));
         float expanded_r = b->col_size.x + radius;
         float t2 = ret.t;
@@ -1377,6 +1381,7 @@ PhysRayHit phys_sphere_cast(PhysWorld* w,
         if (b->col_type == PHYS_COL_SPHERE) {
             hit = ray_sphere(ro, rd, center, expanded_r, &t2) && t2>=0 && t2<ret.t;
         } else {
+            compute_aabb(b);
             /* 拡大AABBで近似 */
             PhysVec3 mn = pv3_sub(b->aabb_min, (PhysVec3){radius,radius,radius});
             PhysVec3 mx = pv3_add(b->aabb_max, (PhysVec3){radius,radius,radius});
@@ -1405,7 +1410,7 @@ int phys_overlap_sphere(PhysWorld* w, float cx, float cy, float cz,
     for (int i = 0; i < PHYS_MAX_BODIES && count < max_out; i++) {
         PhysBody* b = &w->bodies[i];
         if (!b->active || b->col_type==PHYS_COL_NONE) continue;
-        if (!(b->layer_mask & layer_mask)) continue;
+        if (!(layer_mask & (1u << b->layer))) continue;
         /* 中心距離で簡易判定 */
         PhysVec3 bc = pv3_add(b->pos, pq_rot(b->rot, b->col_offset));
         float dist2 = pv3_len2(pv3_sub(c, bc));
@@ -1425,7 +1430,8 @@ int phys_overlap_box(PhysWorld* w, float cx, float cy, float cz,
     for (int i = 0; i < PHYS_MAX_BODIES && count < max_out; i++) {
         PhysBody* b = &w->bodies[i];
         if (!b->active || b->col_type==PHYS_COL_NONE) continue;
-        if (!(b->layer_mask & layer_mask)) continue;
+        if (!(layer_mask & (1u << b->layer))) continue;
+        compute_aabb(b);
         if (b->aabb_min.x<=qmx.x && b->aabb_max.x>=qmn.x &&
             b->aabb_min.y<=qmx.y && b->aabb_max.y>=qmn.y &&
             b->aabb_min.z<=qmx.z && b->aabb_max.z>=qmn.z)

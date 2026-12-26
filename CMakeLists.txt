@@ -43,6 +43,18 @@ else()
     target_link_libraries(engine_physics PRIVATE m)
 endif()
 
+# The integration and query regressions use the same BUILD_TESTING switch as
+# the contact tests and can run without the Hajimu runtime.
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(step_queries tests/test_step_queries.c src/phys.c)
+    target_include_directories(step_queries PRIVATE include)
+    if(NOT MSVC)
+        target_link_libraries(step_queries PRIVATE m)
+    endif()
+    add_test(NAME step_queries COMMAND step_queries)
+endif()
+
 target_compile_options(engine_physics PRIVATE
     -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 )
