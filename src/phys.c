@@ -621,7 +621,7 @@ static int detect_sphere_box(PhysBody* sa, PhysBody* ba_body, PhysContact* c) {
     PhysVec3 bay = pq_rot(ba_body->rot,(PhysVec3){0,1,0});
     PhysVec3 baz = pq_rot(ba_body->rot,(PhysVec3){0,0,1});
     PhysVec3 closest = point_closest_on_obb(sc, bc, bax, bay, baz, hx, hy, hz);
-    PhysVec3 d = pv3_sub(sc, closest);
+    PhysVec3 d = pv3_sub(closest, sc);
     float dist2 = pv3_len2(d);
     if (dist2 >= sr*sr) return 0;
     float dist = sqrtf(dist2);
@@ -648,6 +648,48 @@ static float box_overlap_on_axis(PhysBody* a, PhysBody* b, PhysVec3 axis) {
     return (ra + rb) - fabsf(ca_proj - cb_proj);
 }
 
+/* Support face, edge, or vertex in the requested direction. A local axis
+ * tangent to the support plane remains free; the others pick an extremum. */
+typedef struct {
+    PhysVec3 center;
+    float extent[3];
+} SupportFeature;
+
+static SupportFeature box_support(PhysVec3 center, const PhysVec3 axes[3],
+                                  PhysVec3 half_size, PhysVec3 normal) {
+    SupportFeature feature = {center, {0, 0, 0}};
+    const float h[3] = {half_size.x, half_size.y, half_size.z};
+    for (int k = 0; k < 3; ++k) {
+        float alignment = pv3_dot(axes[k], normal);
+        if (fabsf(alignment) > 0.001f) {
+            feature.center = pv3_add(feature.center,
+                                     pv3_scale(axes[k], copysignf(h[k], alignment)));
+        } else {
+            feature.extent[k] = h[k];
+        }
+    }
+    return feature;
+}
+
+/* Pick the middle of the shared footprint, not an arbitrary corner facing
+ * the center of a large floor. This is still a one-contact approximation. */
+static PhysVec3 support_overlap_center(SupportFeature a, const PhysVec3 ax[3],
+                                       SupportFeature b, const PhysVec3 bx[3]) {
+    PhysVec3 result = a.center, delta = pv3_sub(b.center, a.center);
+    for (int k = 0; k < 3; ++k) {
+        if (a.extent[k] == 0) continue;
+        float midpoint = pv3_dot(delta, ax[k]), radius = 0;
+        for (int j = 0; j < 3; ++j)
+            radius += b.extent[j] * fabsf(pv3_dot(bx[j], ax[k]));
+        float lo = fmaxf(-a.extent[k], midpoint - radius);
+        float hi = fminf( a.extent[k], midpoint + radius);
+        float local = lo <= hi ? 0.5f * (lo + hi)
+                               : fclampf(midpoint, -a.extent[k], a.extent[k]);
+        result = pv3_add(result, pv3_scale(ax[k], local));
+    }
+    return result;
+}
+
 static int detect_box_box(PhysBody* a, PhysBody* b, PhysContact* c) {
     /* 15軸 SAT (3+3+9) */
     PhysVec3 axes[15];
@@ -660,7 +702,6 @@ static int detect_box_box(PhysBody* a, PhysBody* b, PhysContact* c) {
         for (int j=0;j<3;j++) {
             PhysVec3 cr = pv3_cross(ax[i], bx[j]);
             if (pv3_len2(cr) > P_EPS) axes[n++] = pv3_norm(cr);
-            else n++; /* padding — will be filtered by len check */
         }
     float min_overlap = FLT_MAX;
     PhysVec3 best_axis = {0,1,0};
@@ -679,7 +720,12 @@ static int detect_box_box(PhysBody* a, PhysBody* b, PhysContact* c) {
     c->normal   = best_axis;
     c->depth    = min_overlap;
     PhysVec3 ca = pv3_add(a->pos, pq_rot(a->rot, a->col_offset));
-    c->contact[0] = pv3_add(ca, pv3_scale(best_axis, min_overlap*0.5f));
+    PhysVec3 cb = pv3_add(b->pos, pq_rot(b->rot, b->col_offset));
+    SupportFeature fa = box_support(ca, ax, a->col_size, best_axis);
+    SupportFeature fb = box_support(cb, bx, b->col_size, pv3_neg(best_axis));
+    PhysVec3 ac = support_overlap_center(fa, ax, fb, bx);
+    PhysVec3 bc = support_overlap_center(fb, bx, fa, ax);
+    c->contact[0] = pv3_scale(pv3_add(ac, bc), 0.5f);
     c->n_contacts = 1;
     return 1;
 }
@@ -692,14 +738,14 @@ static int detect_sphere_capsule(PhysBody* sa, PhysBody* cap, PhysContact* c) {
     capsule_endpoints(cap, &cp0, &cp1);
     float t = seg_closest_t(sc, cp0, cp1);
     PhysVec3 closest = pv3_lerp(cp0, cp1, t);
-    PhysVec3 d = pv3_sub(sc, closest);
+    PhysVec3 d = pv3_sub(closest, sc);
     float dist2 = pv3_len2(d);
     float r_sum = sr + cap->col_size.x;
     if (dist2 >= r_sum*r_sum) return 0;
     float dist = sqrtf(dist2);
     c->normal   = dist > P_EPS ? pv3_scale(d, 1.0f/dist) : (PhysVec3){0,1,0};
     c->depth    = r_sum - dist;
-    c->contact[0] = pv3_add(closest, pv3_scale(c->normal, cap->col_size.x));
+    c->contact[0] = pv3_sub(closest, pv3_scale(c->normal, cap->col_size.x));
     c->n_contacts = 1;
     return 1;
 }
@@ -711,14 +757,14 @@ static int detect_capsule_capsule(PhysBody* a, PhysBody* b, PhysContact* c) {
     capsule_endpoints(b, &b0, &b1);
     PhysVec3 ca, cb;
     seg_seg_closest(a0,a1,b0,b1,&ca,&cb);
-    PhysVec3 d = pv3_sub(ca, cb);
+    PhysVec3 d = pv3_sub(cb, ca);
     float dist2 = pv3_len2(d);
     float r_sum = a->col_size.x + b->col_size.x;
     if (dist2 >= r_sum*r_sum) return 0;
     float dist = sqrtf(dist2);
     c->normal   = dist > P_EPS ? pv3_scale(d, 1.0f/dist) : (PhysVec3){0,1,0};
     c->depth    = r_sum - dist;
-    c->contact[0] = pv3_add(cb, pv3_scale(c->normal, b->col_size.x));
+    c->contact[0] = pv3_sub(cb, pv3_scale(c->normal, b->col_size.x));
     c->n_contacts = 1;
     return 1;
 }
@@ -748,7 +794,7 @@ static int detect_capsule_box(PhysBody* cap, PhysBody* box, PhysContact* c) {
     }
     if (best_dist2 >= r*r) return 0;
     float dist = sqrtf(best_dist2);
-    PhysVec3 d = pv3_sub(best_cap, best_box);
+    PhysVec3 d = pv3_sub(best_box, best_cap);
     c->normal   = dist > P_EPS ? pv3_scale(d, 1.0f/dist) : (PhysVec3){0,1,0};
     c->depth    = r - dist;
     c->contact[0] = best_box;
@@ -792,6 +838,13 @@ static int detect_pair(PhysBody* a, PhysBody* b, PhysContact* c) {
 /* ─── 衝突応答 (インパルスベース + 摩擦) ────────────────
  *  参考: Erin Catto GDC2006, Baumgarte stabilization
  * ──────────────────────────────────────────────────────── */
+/* Apply a local diagonal inverse inertia tensor to a world-space vector. */
+static PhysVec3 inv_inertia_world(const PhysBody* b, PhysVec3 diagonal, PhysVec3 world) {
+    PhysVec3 local = pq_rot(pq_conj(b->rot), world);
+    PhysVec3 scaled = {local.x * diagonal.x, local.y * diagonal.y, local.z * diagonal.z};
+    return pq_rot(b->rot, scaled);
+}
+
 static void resolve_contact(PhysWorld* w, PhysContact* c) {
     PhysBody* a = &w->bodies[c->a];
     PhysBody* b = &w->bodies[c->b];
@@ -818,14 +871,14 @@ static void resolve_contact(PhysWorld* w, PhysContact* c) {
         PhysVec3 ra = pv3_sub(c->contact[i], a->pos);
         PhysVec3 rb = pv3_sub(c->contact[i], b->pos);
 
-        /* ワールド慣性テンソル (対角のみ近似) */
+        /* ローカルの逆慣性を、接触点への力積の向きに合わせてワールド空間へ変換する。 */
         PhysVec3 iia = a->body_type==PHYS_BODY_DYNAMIC ? a->inv_inertia : (PhysVec3){0,0,0};
         PhysVec3 iib = b->body_type==PHYS_BODY_DYNAMIC ? b->inv_inertia : (PhysVec3){0,0,0};
 
         /* 相対速度 */
         PhysVec3 va_at = pv3_add(a->vel, pv3_cross(a->omega, ra));
         PhysVec3 vb_at = pv3_add(b->vel, pv3_cross(b->omega, rb));
-        PhysVec3 rel_vel = pv3_sub(va_at, vb_at);
+        PhysVec3 rel_vel = pv3_sub(vb_at, va_at);
         float vn = pv3_dot(rel_vel, n);
 
         /* 分離中なら何もしない */
@@ -836,39 +889,32 @@ static void resolve_contact(PhysWorld* w, PhysContact* c) {
         PhysVec3 rb_x_n = pv3_cross(rb, n);
         /* 有効質量の逆数 */
         float inv_eff = inv_ma + inv_mb
-          + pv3_dot(ra_x_n, (PhysVec3){ra_x_n.x*iia.x, ra_x_n.y*iia.y, ra_x_n.z*iia.z})
-          + pv3_dot(rb_x_n, (PhysVec3){rb_x_n.x*iib.x, rb_x_n.y*iib.y, rb_x_n.z*iib.z});
+          + pv3_dot(ra_x_n, inv_inertia_world(a,iia,ra_x_n))
+          + pv3_dot(rb_x_n, inv_inertia_world(b,iib,rb_x_n));
         if (inv_eff < P_EPS) continue;
 
-        float jn = (-(1.0f + restitution) * vn + bias) / inv_eff;
+        float bounce = vn < -0.5f ? restitution : 0.0f;
+        float jn = (-(1.0f + bounce) * vn + bias) / inv_eff;
         if (jn < 0.0f) jn = 0.0f;
         PhysVec3 impulse_n = pv3_scale(n, jn);
 
         /* 法線インパルス適用 */
         if (a->body_type==PHYS_BODY_DYNAMIC) {
-            a->vel   = pv3_add(a->vel,   pv3_scale(impulse_n, inv_ma));
-            PhysVec3 ang_a = pq_rot(a->rot, (PhysVec3){
-                pv3_cross(ra,impulse_n).x * iia.x,
-                pv3_cross(ra,impulse_n).y * iia.y,
-                pv3_cross(ra,impulse_n).z * iia.z
-            });
-            a->omega = pv3_add(a->omega, ang_a);
+            a->vel   = pv3_sub(a->vel,   pv3_scale(impulse_n, inv_ma));
+            PhysVec3 ang_a = inv_inertia_world(a,iia,pv3_cross(ra,impulse_n));
+            a->omega = pv3_sub(a->omega, ang_a);
         }
         if (b->body_type==PHYS_BODY_DYNAMIC) {
-            b->vel   = pv3_sub(b->vel,   pv3_scale(impulse_n, inv_mb));
-            PhysVec3 ang_b = pq_rot(b->rot, (PhysVec3){
-                pv3_cross(rb,impulse_n).x * iib.x,
-                pv3_cross(rb,impulse_n).y * iib.y,
-                pv3_cross(rb,impulse_n).z * iib.z
-            });
-            b->omega = pv3_sub(b->omega, ang_b);
+            b->vel   = pv3_add(b->vel,   pv3_scale(impulse_n, inv_mb));
+            PhysVec3 ang_b = inv_inertia_world(b,iib,pv3_cross(rb,impulse_n));
+            b->omega = pv3_add(b->omega, ang_b);
         }
 
         /* ─ 摩擦インパルス ─ */
         /* 再計算した相対速度 */
         va_at = pv3_add(a->vel, pv3_cross(a->omega, ra));
         vb_at = pv3_add(b->vel, pv3_cross(b->omega, rb));
-        rel_vel = pv3_sub(va_at, vb_at);
+        rel_vel = pv3_sub(vb_at, va_at);
         /* 接線方向 */
         PhysVec3 tangent = pv3_sub(rel_vel, pv3_scale(n, pv3_dot(rel_vel, n)));
         float tlen = pv3_len(tangent);
@@ -878,8 +924,8 @@ static void resolve_contact(PhysWorld* w, PhysContact* c) {
             PhysVec3 ra_x_t = pv3_cross(ra, tangent);
             PhysVec3 rb_x_t = pv3_cross(rb, tangent);
             float inv_eff_t = inv_ma + inv_mb
-              + pv3_dot(ra_x_t,(PhysVec3){ra_x_t.x*iia.x,ra_x_t.y*iia.y,ra_x_t.z*iia.z})
-              + pv3_dot(rb_x_t,(PhysVec3){rb_x_t.x*iib.x,rb_x_t.y*iib.y,rb_x_t.z*iib.z});
+              + pv3_dot(ra_x_t,inv_inertia_world(a,iia,ra_x_t))
+              + pv3_dot(rb_x_t,inv_inertia_world(b,iib,rb_x_t));
             if (inv_eff_t > P_EPS) {
                 float jt = -vt / inv_eff_t;
                 /* コーロン摩擦 */
@@ -887,18 +933,14 @@ static void resolve_contact(PhysWorld* w, PhysContact* c) {
                 jt = fclampf(jt, -max_fric, max_fric);
                 PhysVec3 impulse_t = pv3_scale(tangent, jt);
                 if (a->body_type==PHYS_BODY_DYNAMIC) {
-                    a->vel   = pv3_add(a->vel,   pv3_scale(impulse_t,  inv_ma));
-                    a->omega = pv3_add(a->omega,
-                        pq_rot(a->rot,(PhysVec3){pv3_cross(ra,impulse_t).x*iia.x,
-                                                  pv3_cross(ra,impulse_t).y*iia.y,
-                                                  pv3_cross(ra,impulse_t).z*iia.z}));
+                    a->vel   = pv3_sub(a->vel,   pv3_scale(impulse_t,  inv_ma));
+                    a->omega = pv3_sub(a->omega,
+                        inv_inertia_world(a,iia,pv3_cross(ra,impulse_t)));
                 }
                 if (b->body_type==PHYS_BODY_DYNAMIC) {
-                    b->vel   = pv3_sub(b->vel,   pv3_scale(impulse_t,  inv_mb));
-                    b->omega = pv3_sub(b->omega,
-                        pq_rot(b->rot,(PhysVec3){pv3_cross(rb,impulse_t).x*iib.x,
-                                                  pv3_cross(rb,impulse_t).y*iib.y,
-                                                  pv3_cross(rb,impulse_t).z*iib.z}));
+                    b->vel   = pv3_add(b->vel,   pv3_scale(impulse_t,  inv_mb));
+                    b->omega = pv3_add(b->omega,
+                        inv_inertia_world(b,iib,pv3_cross(rb,impulse_t)));
                 }
             }
         }

@@ -60,6 +60,7 @@ jobs:
         run: |
           cmake -B build -DHAJIMU_INCLUDE_DIR=$PWD/include -DCMAKE_BUILD_TYPE=Release
           cmake --build build
+          ctest --test-dir build -C Release --output-on-failure
 
       # ── Windows (MSYS2 MINGW64) ───────────────────────
       - name: MSYS2 セットアップ (Windows)
@@ -77,6 +78,7 @@ jobs:
           cmake -B build -DHAJIMU_INCLUDE_DIR="$PWD/include" \
             -DCMAKE_BUILD_TYPE=Release -G "MinGW Makefiles"
           cmake --build build
+          ctest --test-dir build -C Release --output-on-failure
 
       # engine_physics は CMAKE_LIBRARY_OUTPUT_DIRECTORY=${CMAKE_BINARY_DIR}
       # → build/ に engine_physics.hjp が生成される

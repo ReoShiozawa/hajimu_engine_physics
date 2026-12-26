@@ -46,3 +46,13 @@ endif()
 target_compile_options(engine_physics PRIVATE
     -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 )
+
+# The solver can be tested without dlopen or a language runtime. Compile from
+# the same source, rather than reusing an installed/prebuilt plugin.
+include(CTest)
+if (BUILD_TESTING)
+    add_executable(contact_regression tests/contact_regression.c src/phys.c)
+    target_include_directories(contact_regression PRIVATE include)
+    target_link_libraries(contact_regression PRIVATE m)
+    add_test(NAME physics.contact COMMAND contact_regression)
+endif()
