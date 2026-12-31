@@ -490,7 +490,7 @@ HAJIMU_PLUGIN_ABI_EXPORT()
 HAJIMU_PLUGIN_EXPORT HajimuPluginInfo* hajimu_plugin_init(void){
     static HajimuPluginInfo info = {
         .name         = "jp_engine_physics",
-        .version      = "1.0.1",
+        .version      = "1.1.0",
         .author       = "jp-physics contributors",
         .description  = "Unity レベル物理エンジン - 剛体/衝突/ジョイント/レイキャスト",
         .functions    = functions,

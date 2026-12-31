@@ -1,6 +1,6 @@
 # jp-engine_physics — Unity レベル物理エンジン
 
-**v1.0.1** | 接触法線と力積の向きを統一。サブステップ時の外力とコライダー照会を修正。
+**v1.1.0** | 固定・直動・制限ヒンジのプレビュー拘束。
 
 ```sh
 hajimu pkg add engine_physics
