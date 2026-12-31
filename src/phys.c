@@ -498,6 +498,10 @@ void phys_get_contact_info(PhysWorld* w, int ci, float* nx, float* ny, float* nz
 static int alloc_joint(PhysWorld* w, int a, int b) {
     if (!w || a == b || a < 0 || b < 0 || a >= PHYS_MAX_BODIES || b >= PHYS_MAX_BODIES ||
         !w->bodies[a].active || !w->bodies[b].active) return -1;
+    for(int i=0;i<PHYS_MAX_JOINTS;++i) {
+        const PhysJoint* j=&w->joints[i];
+        if(j->active&&j->type>=PHYS_JOINT_PREVIEW_FIXED&&(j->b==a||j->b==b))return -1;
+    }
     for (int i = 0; i < PHYS_MAX_JOINTS; i++)
         if (!w->joints[i].active) return i;
     return -1;
@@ -534,6 +538,8 @@ int phys_joint_hinge(PhysWorld* w, int a, int b, float ax, float ay, float az, f
     j->min_angle=mn; j->max_angle=mx; j->active=1;
     return ji;
 }
+#include "preview_mates_internal.h"
+
 void phys_joint_destroy(PhysWorld* w, int ji) {
     if (!w||ji<0||ji>=PHYS_MAX_JOINTS) return;
     w->joints[ji].active = 0;
@@ -989,6 +995,11 @@ static void solve_joints(PhysWorld* w, float dt) {
         float inv_mb = bb->body_type==PHYS_BODY_DYNAMIC ? bb->inv_mass : 0.0f;
 
         switch (j->type) {
+        case PHYS_JOINT_PREVIEW_FIXED:
+        case PHYS_JOINT_PREVIEW_SLIDER:
+        case PHYS_JOINT_PREVIEW_REVOLUTE:
+            preview_mate_step(w,j);
+            break;
         case PHYS_JOINT_FIXED: {
             /* 位置制約: 相対位置を0に保つ */
             PhysVec3 ra = pq_rot(ba->rot, j->anchor_a);
@@ -1441,6 +1452,24 @@ int phys_overlap_box(PhysWorld* w, float cx, float cy, float cz,
 }
 
 /* ─── 衝突/トリガー確認 ──────────────────────────────── */
+int phys_preview_pair_now(PhysWorld* w,int a,int b,PhysContact* hit) {
+    if(!w||!hit||a==b||a<0||b<0||a>=PHYS_MAX_BODIES||b>=PHYS_MAX_BODIES)return -1;
+    PhysBody* pa=&w->bodies[a],*pb=&w->bodies[b];
+    if(!pa->active||!pb->active||pa->col_type<PHYS_COL_SPHERE||pb->col_type<PHYS_COL_SPHERE||
+        pa->col_type>PHYS_COL_CAPSULE||pb->col_type>PHYS_COL_CAPSULE||
+        !preview_finite_vec(pa->pos)||!preview_finite_vec(pb->pos)||!preview_valid_rotation(pa->rot)||
+        !preview_valid_rotation(pb->rot)||!preview_finite_vec(pa->col_size)||!preview_finite_vec(pb->col_size)||
+        !preview_finite_vec(pa->col_offset)||!preview_finite_vec(pb->col_offset)||
+        pa->col_size.x<=0||pb->col_size.x<=0||
+        (pa->col_type==PHYS_COL_BOX&&(pa->col_size.y<=0||pa->col_size.z<=0))||
+        (pb->col_type==PHYS_COL_BOX&&(pb->col_size.y<=0||pb->col_size.z<=0))||
+        (pa->col_type==PHYS_COL_CAPSULE&&pa->col_size.y<0)||
+        (pb->col_type==PHYS_COL_CAPSULE&&pb->col_size.y<0))return -1;
+    PhysContact c={0};c.a=a;c.b=b;c.is_trigger=pa->is_trigger||pb->is_trigger;
+    int overlap=detect_pair(pa,pb,&c);
+    if(overlap&&(!isfinite(c.depth)||!preview_finite_vec(c.normal)))return -1;
+    *hit=c;return overlap?1:0;
+}
 int phys_check_collision(PhysWorld* w, int a, int b) {
     if (!w) return 0;
     for (int i = 0; i < w->n_contacts; i++) {

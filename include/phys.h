@@ -35,6 +35,9 @@ typedef enum {
     PHYS_JOINT_DISTANCE = 1,
     PHYS_JOINT_SPRING   = 2,
     PHYS_JOINT_HINGE    = 3,
+    PHYS_JOINT_PREVIEW_FIXED = 4,
+    PHYS_JOINT_PREVIEW_SLIDER = 5,
+    PHYS_JOINT_PREVIEW_REVOLUTE = 6,
 } PhysJointType;
 
 /* ─── ベクトル / Quaternion ─────────────────────────── */
@@ -115,6 +118,8 @@ typedef struct {
     float     min_angle;      /* 度 */
     float     max_angle;      /* 度 */
     int       active;
+    PhysQuat  preview_ref_rotation;
+    float     preview_coordinate;
 } PhysJoint;
 
 /* ─── レイヒット ────────────────────────────────────── */
@@ -198,12 +203,27 @@ int        phys_joint_distance(PhysWorld* w, int a, int b, float min_d, float ma
 int        phys_joint_spring(PhysWorld* w, int a, int b, float rest, float k, float damper);
 int        phys_joint_hinge(PhysWorld* w, int a, int b, float ax, float ay, float az, float min_deg, float max_deg);
 void       phys_joint_destroy(PhysWorld* w, int jid);
+/* 非dynamic親→dynamic子の運動プレビュー用位置射影。中心とは異なる世界支点を指定可能。
+ * kind: 0=fixed,1=slider(長さ),2=revolute(度)。min<=0<=max。力学的な拘束反力を求めない。 */
+typedef struct {
+    int kind;
+    float coordinate, linear_residual, angular_residual_deg;
+    int at_limit; /* -1=下限,0=範囲内,1=上限 */
+} PhysPreviewMateState;
+int phys_joint_preview_create(PhysWorld*,int a,int b,int kind,PhysVec3 pivot_world,
+                               PhysVec3 axis_world,float min,float max);
+int phys_joint_preview_pose(PhysWorld*,int jid,float coordinate);
+int phys_joint_preview_state(PhysWorld*,int jid,PhysPreviewMateState*);
+
 
 /* レイキャスト / クエリ */
 PhysRayHit phys_raycast(PhysWorld* w, float ox, float oy, float oz, float dx, float dy, float dz, float max_dist, uint32_t layer_mask);
 PhysRayHit phys_sphere_cast(PhysWorld* w, float ox, float oy, float oz, float dx, float dy, float dz, float radius, float max_dist, uint32_t layer_mask);
 int        phys_overlap_sphere(PhysWorld* w, float cx, float cy, float cz, float radius, uint32_t layer_mask, int* out, int max_out);
 int        phys_overlap_box(PhysWorld* w, float cx, float cy, float cz, float hx, float hy, float hz, uint32_t layer_mask, int* out, int max_out);
+/* 直近のstepキャッシュではなく現在姿勢のprimitive対を評価する。
+ * -1=未評価/不正、0=接触なし、1=接触候補。layer/triggerフィルタは適用しない。 */
+int phys_preview_pair_now(PhysWorld*,int a,int b,PhysContact*);
 int        phys_check_collision(PhysWorld* w, int a, int b);
 int        phys_check_trigger(PhysWorld* w, int a, int b);
 

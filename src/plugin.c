@@ -5,6 +5,7 @@
 #include "../include/phys.h"
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
 
 /* ─── ヘルパーマクロ ─────────────────────────────────── */
 static PhysWorld* g_world = NULL;
@@ -372,7 +373,50 @@ static Value p_contact_info(int argc, Value* argv){
 /* ═══════════════════════════════════════════════════════
  *  関数テーブル
  * ═══════════════════════════════════════════════════════ */
+/* Preview API: finite/strict numeric IDs, no implicit truncation. */
+static int preview_int(const Value* a,int max,int* out) {
+    if(a->type!=VALUE_NUMBER||!(a->number>=0&&a->number<=max)||floor(a->number)!=a->number)return 0;
+    *out=(int)a->number;return 1;
+}
+static int preview_float(const Value* a,float* out) {
+    if(a->type!=VALUE_NUMBER||!(a->number>=-1e6&&a->number<=1e6))return 0;
+    *out=(float)a->number;return 1;
+}
+static Value p_preview_mate(int argc,Value* argv) {
+    int a,b,kind;float v[8];
+    if(argc!=11||!g_world||!preview_int(argv,PHYS_MAX_BODIES-1,&a)||
+        !preview_int(argv+1,PHYS_MAX_BODIES-1,&b)||!preview_int(argv+2,2,&kind))return vN(-1);
+    for(int k=0;k<8;++k)if(!preview_float(argv+3+k,&v[k]))return vN(-1);
+    return vN(phys_joint_preview_create(g_world,a,b,kind,(PhysVec3){v[0],v[1],v[2]},(PhysVec3){v[3],v[4],v[5]},v[6],v[7]));
+}
+static Value p_preview_pose(int argc,Value* argv) {
+    int id;float coordinate;
+    return vB(argc==2&&preview_int(argv,PHYS_MAX_JOINTS-1,&id)&&preview_float(argv+1,&coordinate)&&
+              phys_joint_preview_pose(g_world,id,coordinate));
+}
+static Value preview_array(const double* n,int count) {
+    Value arr={0};arr.array.elements=calloc((size_t)count,sizeof(Value));
+    if(!arr.array.elements)return vNULL();
+    arr.type=VALUE_ARRAY;arr.array.length=arr.array.capacity=count;
+    for(int i=0;i<count;++i)arr.array.elements[i]=vN(n[i]);return arr;
+}
+static Value p_preview_state(int argc,Value* argv) {
+    int id;PhysPreviewMateState state;
+    if(argc!=1||!preview_int(argv,PHYS_MAX_JOINTS-1,&id)||!phys_joint_preview_state(g_world,id,&state))return vNULL();
+    return preview_array((double[]){state.kind,state.coordinate,state.linear_residual,state.angular_residual_deg,state.at_limit},5);
+}
+static Value p_preview_pair(int argc,Value* argv) {
+    int a,b;PhysContact contact;
+    if(argc!=2||!preview_int(argv,PHYS_MAX_BODIES-1,&a)||!preview_int(argv+1,PHYS_MAX_BODIES-1,&b))return vNULL();
+    int state=phys_preview_pair_now(g_world,a,b,&contact);if(state<0)return vNULL();
+    return preview_array((double[]){state,contact.depth,contact.normal.x,contact.normal.y,contact.normal.z},5);
+}
+
 static HajimuPluginFunc functions[] = {
+    {"プレビュー拘束作成",p_preview_mate,11,11},
+    {"プレビュー拘束座標",p_preview_pose,2,2},
+    {"プレビュー拘束状態",p_preview_state,1,1},
+    {"現在姿勢接触候補",p_preview_pair,2,2},
     /* ワールド */
     {"物理ワールド作成",   p_world_create,   0, 0},
     {"物理ワールド削除",   p_world_destroy,  0, 0},

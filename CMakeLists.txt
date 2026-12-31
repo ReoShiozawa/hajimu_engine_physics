@@ -53,6 +53,10 @@ if(BUILD_TESTING)
         target_link_libraries(step_queries PRIVATE m)
     endif()
     add_test(NAME step_queries COMMAND step_queries)
+    add_executable(test_preview_mates tests/test_preview_mates.c src/phys.c)
+    target_include_directories(test_preview_mates PRIVATE include)
+    target_link_libraries(test_preview_mates PRIVATE m)
+    add_test(NAME physics.preview_mates COMMAND test_preview_mates)
 endif()
 
 target_compile_options(engine_physics PRIVATE
