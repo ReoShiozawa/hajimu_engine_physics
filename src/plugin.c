@@ -6,9 +6,15 @@
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
+#include <limits.h>
 
 /* ─── ヘルパーマクロ ─────────────────────────────────── */
 static PhysWorld* g_world = NULL;
+/* IDs are pooled. A display viewport must not silently bind to another mate
+ * after deleting a joint or reopening a world. Never wrap and reuse a token.
+ * Plugin calls, like g_world itself, are owned by the single host thread. */
+static int g_preview_token[PHYS_MAX_JOINTS];
+static int g_preview_last_token = 0;
 
 static double NUM(Value* v){ return (v&&v->type==VALUE_NUMBER)?v->number:0.0; }
 static int    INT(Value* v){ return (int)NUM(v); }
@@ -31,6 +37,7 @@ static Value vArray3(float x, float y, float z){
 static Value p_world_create(int argc, Value* argv){
     (void)argc;(void)argv;
     if (g_world) phys_world_destroy(g_world);
+    memset(g_preview_token, 0, sizeof(g_preview_token));
     g_world = phys_world_create();
     return vB(g_world != NULL);
 }
@@ -387,7 +394,11 @@ static Value p_preview_mate(int argc,Value* argv) {
     if(argc!=11||!g_world||!preview_int(argv,PHYS_MAX_BODIES-1,&a)||
         !preview_int(argv+1,PHYS_MAX_BODIES-1,&b)||!preview_int(argv+2,2,&kind))return vN(-1);
     for(int k=0;k<8;++k)if(!preview_float(argv+3+k,&v[k]))return vN(-1);
-    return vN(phys_joint_preview_create(g_world,a,b,kind,(PhysVec3){v[0],v[1],v[2]},(PhysVec3){v[3],v[4],v[5]},v[6],v[7]));
+    int id = phys_joint_preview_create(g_world,a,b,kind,(PhysVec3){v[0],v[1],v[2]},(PhysVec3){v[3],v[4],v[5]},v[6],v[7]);
+    if (id >= 0) {
+        g_preview_token[id] = g_preview_last_token < INT_MAX ? ++g_preview_last_token : 0;
+    }
+    return vN(id);
 }
 static Value p_preview_pose(int argc,Value* argv) {
     int id;float coordinate;
@@ -405,6 +416,30 @@ static Value p_preview_state(int argc,Value* argv) {
     if(argc!=1||!preview_int(argv,PHYS_MAX_JOINTS-1,&id)||!phys_joint_preview_state(g_world,id,&state))return vNULL();
     return preview_array((double[]){state.kind,state.coordinate,state.linear_residual,state.angular_residual_deg,state.at_limit},5);
 }
+/* Bind at creation, then pass (joint ID, token) together for every read.
+ * Return a snapshot, never pointers to engine-owned data. */
+static Value p_preview_token(int argc, Value* argv) {
+    int id;
+    PhysPreviewMateState state;
+    if (argc != 1 || !preview_int(argv, PHYS_MAX_JOINTS-1, &id) ||
+        !phys_joint_preview_state(g_world,id,&state) || !g_preview_token[id])
+        return vNULL();
+    return vN(g_preview_token[id]);
+}
+static Value p_preview_snapshot(int argc, Value* argv) {
+    int id, token;
+    PhysPreviewMateState s;
+    if (argc != 2 || !preview_int(argv, PHYS_MAX_JOINTS-1, &id) ||
+        !preview_int(argv+1, INT_MAX, &token) || !token ||
+        g_preview_token[id] != token || !phys_joint_preview_state(g_world,id,&s))
+        return vNULL();
+    const PhysBody *b = &g_world->bodies[g_world->joints[id].b];
+    const double frame[] = {s.kind,s.coordinate,s.linear_residual,s.angular_residual_deg,
+        s.at_limit,b->pos.x,b->pos.y,b->pos.z,b->rot.x,b->rot.y,b->rot.z,b->rot.w};
+    for (size_t i=0; i<sizeof(frame)/sizeof(frame[0]); ++i)
+        if (!isfinite(frame[i])) return vNULL();
+    return preview_array(frame, sizeof(frame)/sizeof(frame[0]));
+}
 static Value p_preview_pair(int argc,Value* argv) {
     int a,b;PhysContact contact;
     if(argc!=2||!preview_int(argv,PHYS_MAX_BODIES-1,&a)||!preview_int(argv+1,PHYS_MAX_BODIES-1,&b))return vNULL();
@@ -416,6 +451,8 @@ static HajimuPluginFunc functions[] = {
     {"プレビュー拘束作成",p_preview_mate,11,11},
     {"プレビュー拘束座標",p_preview_pose,2,2},
     {"プレビュー拘束状態",p_preview_state,1,1},
+    {"プレビュー表示世代",p_preview_token,1,1},
+    {"プレビュー表示取得",p_preview_snapshot,2,2},
     {"現在姿勢接触候補",p_preview_pair,2,2},
     /* ワールド */
     {"物理ワールド作成",   p_world_create,   0, 0},
