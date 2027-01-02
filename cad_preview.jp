@@ -1,0 +1,40 @@
+// 物理プレビューのためだけの読み取りアダプタ。CADの形状・設計状態は書き換えない。
+function cad_view_generation(x):
+    return (typeof(x)=="整数" or typeof(x)=="数値") and x>=0 and x<=2147483647 and x==floor(x)
+end
+function bind_cad_preview(P,object_id,model_generation,joint,scene_unit):
+    if typeof(object_id)!="文字列" or length(object_id)<1 or length(object_id)>128 or not cad_view_generation(model_generation) or (scene_unit!="m" and scene_unit!="mm") then
+        return null
+    end
+    var token=P["プレビュー表示世代"](joint)
+    if token==null then
+        return null
+    end
+    return {"schema":"cad-preview-ref/1","objectId":object_id,"modelGeneration":model_generation,"joint":joint,"token":token,"sceneUnit":scene_unit}
+end
+
+function read_cad_preview(P,ref,object_id,current_generation):
+    if typeof(ref)!="辞書" or ref["schema"]!="cad-preview-ref/1" or not cad_view_generation(current_generation) or ref["modelGeneration"]!=current_generation or ref["objectId"]!=object_id or (ref["sceneUnit"]!="m" and ref["sceneUnit"]!="mm") then
+        return {"ok":false,"status":"stale-model-or-object","frame":null}
+    end
+    var raw=P["プレビュー表示取得"](ref["joint"],ref["token"])
+    if raw==null then
+        return {"ok":false,"status":"stale-physics-or-no-pose","frame":null}
+    end
+    var factor=1
+    if ref["sceneUnit"]=="m" then
+        factor=1000
+    end
+    var kind=["fixed","slider","revolute"][floor(raw[0])]
+    var unit="none"
+    var coordinate=raw[1]
+    if kind=="slider" then
+        coordinate=coordinate*factor
+        unit="mm"
+    else:
+        if kind=="revolute" then
+            unit="deg"
+        end
+    end
+    return {"ok":true,"frame":{"scope":"approximate-visual-preview","objectId":object_id,"generation":current_generation,"kind":kind,"coordinate":coordinate,"coordinateUnit":unit,"positionMM":[raw[5]*factor,raw[6]*factor,raw[7]*factor],"rotationXYZW":[raw[8],raw[9],raw[10],raw[11]],"positionResidualMM":raw[2]*factor,"rotationResidualDeg":raw[3],"atLimit":raw[4],"notEvaluated":["designTolerance","physicalValidation","safety"]}}
+end
